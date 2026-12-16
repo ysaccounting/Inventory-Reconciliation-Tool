@@ -204,6 +204,107 @@ def parse_qbo_single(filepath_or_buffer, filename=''):
 
 
 # ---------------------------------------------------------------------------
+# QBO "Engine" multi-company export (Detail sheet) + format dispatcher
+# ---------------------------------------------------------------------------
+# Newer exports suffix some company names, e.g. "YSS Tickets (Sternbuch)".
+QBO_COMPANY_ALIASES = {
+    "ystl tickets": "YS TL Tickets",
+}
+
+def _normalize_qbo_company(name):
+    """Map QBO company name variants back to the COMPANY_MAPPING key."""
+    s = str(name).strip()
+    known = {k.lower(): k for k in COMPANY_MAPPING}
+    for candidate in (s, re.sub(r'\s*\([^)]*\)\s*$', '', s).strip()):
+        low = candidate.lower()
+        if low in known:
+            return known[low]
+        if low in QBO_COMPANY_ALIASES:
+            return QBO_COMPANY_ALIASES[low]
+    return s
+
+
+def _find_engine_header(raw):
+    for i in range(min(15, len(raw))):
+        vals = [str(v).strip().lower() for v in raw.iloc[i] if pd.notna(v)]
+        if 'company' in vals and 'date' in vals and 'transaction type' in vals:
+            return i
+    return None
+
+
+def _is_engine_format(buf):
+    try:
+        wb = load_workbook(buf, read_only=True)
+        names = wb.sheetnames
+        wb.close()
+        buf.seek(0)
+        if 'Detail' not in names:
+            return False
+        raw = pd.read_excel(buf, sheet_name='Detail', header=None, nrows=15)
+        buf.seek(0)
+        return _find_engine_header(raw) is not None
+    except Exception:
+        buf.seek(0)
+        return False
+
+
+def parse_qbo_engine(filepath_or_buffer):
+    """
+    Parse the multi-company Daily Inventory Summary export ('Detail' sheet).
+    Grouping rows ('Company: X', 'Transaction Type: Bill', 'Total ...') have
+    no Date and are dropped.
+    """
+    raw = pd.read_excel(filepath_or_buffer, sheet_name='Detail', header=None)
+    h = _find_engine_header(raw)
+    if h is None:
+        raise ValueError("Could not find header row on 'Detail' sheet.")
+
+    df = raw.iloc[h + 1:].copy()
+    df.columns = [str(c).strip() for c in raw.iloc[h]]
+    cols = {c.lower(): c for c in df.columns}
+
+    def col(*names):
+        for n in names:
+            if n in cols:
+                return df[cols[n]]
+        return pd.Series([None] * len(df), index=df.index)
+
+    memo = col('qbo memo')
+    bank = col('bank detail (long)')
+    out = pd.DataFrame({
+        'qbo_company':      col('company'),
+        'transaction_type': col('transaction type'),
+        'date':             col('date'),
+        'num':              col('no.', 'num', 'no'),
+        'name':             col('vendor / customer', 'name'),
+        'description':      memo.where(memo.notna(), bank),
+        'amount':           col('amount'),
+    })
+
+    out['date'] = pd.to_datetime(out['date'], errors='coerce').dt.normalize()
+    out = out[out['date'].notna() & out['transaction_type'].notna() & out['qbo_company'].notna()].copy()
+    out['amount'] = pd.to_numeric(out['amount'], errors='coerce').fillna(0)
+    out['num'] = out['num'].astype(str).str.strip()
+    out['qbo_company'] = out['qbo_company'].astype(str).str.strip()
+    out['transaction_type'] = out['transaction_type'].astype(str).str.strip()
+    out['source_file'] = 'engine'
+    return out
+
+
+def parse_qbo_file(raw_bytes, filename=''):
+    """Detect the QBO export format and parse it; company names normalized."""
+    if _is_engine_format(BytesIO(raw_bytes)):
+        df = parse_qbo_engine(BytesIO(raw_bytes))
+    else:
+        try:
+            df = parse_qbo_consolidated(BytesIO(raw_bytes))
+        except Exception:
+            df = parse_qbo_single(BytesIO(raw_bytes), filename=filename)
+    df['qbo_company'] = df['qbo_company'].apply(_normalize_qbo_company)
+    return df
+
+
+# ---------------------------------------------------------------------------
 # TV Parsing
 # ---------------------------------------------------------------------------
 def parse_purchase_details(filepath_or_buffers):

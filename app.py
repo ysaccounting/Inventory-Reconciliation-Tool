@@ -14,6 +14,7 @@ from flask import Flask, render_template_string, request, send_file, jsonify
 from reconciler import (
     parse_qbo_consolidated,
     parse_qbo_single,
+    parse_qbo_file,
     parse_purchase_details,
     parse_po_cost_changes,
     build_report,
@@ -272,7 +273,7 @@ HTML = """
         <li><strong>1c. Combined Recon</strong> — QBO Bills + Expenses vs all TV activity, by date &amp; company</li>
         <li><strong>2. Duplicate Bills (Bill #s)</strong> — Same Company + Bill # appears more than once in QBO</li>
         <li><strong>3. Duplicate Bills (Detail)</strong> — Same Company, Date, Name, Description &amp; Amount in QBO</li>
-        <li><strong>4. Description es</strong> — Company in parentheses in Description must match QBO Company column</li>
+        <li><strong>4. Description Mismatches</strong> — Company in parentheses in Description must match QBO Company column</li>
       </ol>
     </div>
 
@@ -290,7 +291,7 @@ HTML = """
           </svg>
           <div class="zone-hint">
             Drag &amp; drop your <strong>Excel</strong> files here, or <a href="#">browse</a>
-            <small>Consolidated and/or single-company QBO reports (.xlsx) — multiple files accepted</small>
+            <small>Multi-company, consolidated and/or single-company QBO reports (.xlsx) — multiple files accepted</small>
           </div>
           <div class="file-list" id="qbo-file-list"></div>
         </div>
@@ -598,14 +599,8 @@ def run():
             try:
                 raw_bytes = f.read()
                 input_files.append((f.filename, raw_bytes))
-                raw  = BytesIO(raw_bytes)
-                raw2 = BytesIO(raw_bytes)
-                try:
-                    df = parse_qbo_consolidated(raw)
-                    qbo_frames.append(df)
-                except Exception:
-                    df = parse_qbo_single(raw2, filename=f.filename)
-                    qbo_frames.append(df)
+                df = parse_qbo_file(raw_bytes, filename=f.filename)
+                qbo_frames.append(df)
             except Exception as ex:
                 errors.append(f"{f.filename}: {str(ex)}")
 
@@ -619,7 +614,7 @@ def run():
         if len(dates):
             period_label = dates.min().strftime('%B %Y')
             if dates.min().month != dates.max().month:
-                period_label += ' – ' + dates.max().strftime('%B %Y')
+                period_label += ' - ' + dates.max().strftime('%B %Y')
         else:
             period_label = ''
 
